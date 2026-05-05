@@ -1,5 +1,5 @@
 The collector supports both incremental collection and threads under
-Solaris 2.  The incremental collector normally retrieves page dirty information
+Solaris.  The incremental collector normally retrieves page dirty information
 through the appropriate /proc calls.  But it can also be configured
 (by defining MPROTECT_VDB instead of PROC_VDB in gcconfig.h) to use mprotect
 and signals.  This may result in shorter pause times, but it is no longer
@@ -13,9 +13,9 @@ not safe: "Many library routines use malloc() internally, so use brk()
 and sbrk() only when you know that malloc() definitely will not be used by
 any library routine."  This doesn't make a lot of sense to me, since there
 seems to be no documentation as to which routines can transitively call malloc.
-Nonetheless, under Solaris2, the collector now allocates
-memory using mmap by default.  (It defines USE_MMAP in gcconfig.h.)
-You may want to reverse this decisions if you use -DREDIRECT_MALLOC=...
+Nonetheless, under Solaris, the collector now allocates memory using mmap by
+default.  (It defines USE_MMAP in gcconfig.h.)
+You may want to reverse this decisions if you use "-D REDIRECT_MALLOC".
 
 Note:
 Before you run "make check", you need to set your LD_LIBRARY_PATH correctly
@@ -24,12 +24,12 @@ libgcc_s.so.1.  Alternatively, you can configure with --disable-shared.
 
 SOLARIS THREADS:
 
-Unless --disable-threads option is given, threads support is on by default in
-configure.  This causes the collector to be compiled with -D GC_THREADS
-ensuring thread safety.  This assumes use of the pthread_ interface; old-style
-Solaris threads are no longer supported.  Thread-local allocation is on by
-default.  Parallel marking is on by default (it could be disabled manually
-by configure --disable-parallel-mark option).
+Unless --disable-threads option is given, multi-threading support is on by
+default in configure.  This causes the collector to be compiled with
+"-D GC_THREADS" option ensuring thread safety.  This assumes use of the
+pthread_ interface; old-style Solaris threads are no longer supported.
+Thread-local allocation is on by default.  Parallel marking is on by default
+(it could be disabled manually by configure --disable-parallel-mark option).
 
 It is also essential that gc.h be included in files that call pthread_create,
 pthread_join, pthread_detach, or dlopen.  gc.h macro defines these to also do
@@ -41,10 +41,10 @@ Unless USE_PROC_FOR_LIBRARIES is defined, dlopen disables collection
 temporarily.  In some unlikely cases, this can result in unpleasant heap
 growth.  But it seems better than the race/deadlock issues we had before.
 
-If threads are used on an x86 processor with malloc redirected to
+If threads are used on an i686 or x86_64 processor with malloc redirected to
 GC_malloc, it is necessary to call GC_INIT explicitly before forking the
 first thread.  (This avoids a deadlock arising from calling GC_thr_init
-with the allocation lock held.)
+with the allocator lock held.)
 
 There could be an issue when using gc_cpp.h in conjunction with Solaris
 threads and Sun's C++ runtime.  Apparently the overloaded new operator

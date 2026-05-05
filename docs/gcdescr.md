@@ -3,7 +3,7 @@
 This is a description of the algorithms and data structures used in our
 conservative garbage collector. I expect the level of detail to increase with
 time. For a survey of GC algorithms, e.g. see Paul Wilson's
-["Uniprocessor Garbage Collection Techniques"](ftp://ftp.cs.utexas.edu/pub/garbage/gcsurvey.ps)
+[Uniprocessor Garbage Collection Techniques](https://ftpmirror.infania.net/sites/ftp.leo.org/historic/doc/programming/gcsurvey.ps.Z)
 excellent paper. For an overview of the collector interface, see
 [here](gcinterface.md).
 
@@ -26,7 +26,7 @@ Table of Contents
   * [Finalization](#finalization)
   * [Generational Collection and Dirty Bits](#generational-collection-and-dirty-bits)
   * [Black-listing](#black-listing)
-  * [Thread support](#thread-support)
+  * [Multi-threading support](#multi-threading-support)
   * [Thread-local allocation](#thread-local-allocation)
 
 ## Introduction
@@ -35,34 +35,27 @@ The garbage collector uses a modified mark-sweep algorithm. Conceptually
 it operates roughly in four phases, which are performed occasionally as part
 of a memory allocation:
 
-  1. _Preparation phase_
+  1. _Preparation phase_. Each object has an associated mark bit. Clear all
+     mark bits, indicating that all objects are potentially unreachable.
 
-     Each object has an associated mark bit. Clear all mark
-     bits, indicating that all objects are potentially unreachable.
+  2. _Mark phase_. Marks all objects that can be reachable via chains of
+     pointers from variables. Often the collector has no real information
+     about the location of pointer variables in the heap, so it views all
+     static data areas, stacks and registers as potentially containing
+     pointers. Any bit patterns that represent addresses inside heap objects
+     managed by the collector are viewed as pointers. Unless the client
+     program has made heap object layout information available to the
+     collector, any heap objects found to be reachable from variables are
+     again scanned similarly.
 
-  2. _Mark phase_
-
-     Marks all objects that can be reachable via chains of pointers from
-     variables. Often the collector has no real information about the location
-     of pointer variables in the heap, so it views all static data areas,
-     stacks and registers as potentially containing pointers. Any bit
-     patterns that represent addresses inside heap objects managed by the
-     collector are viewed as pointers. Unless the client program has made heap
-     object layout information available to the collector, any heap objects
-     found to be reachable from variables are again scanned similarly.
-
-  3. _Sweep phase_
-
-     Scans the heap for inaccessible, and hence unmarked,
+  3. _Sweep phase_. Scans the heap for inaccessible, and hence unmarked,
      objects, and returns them to an appropriate free list for reuse. This is
      not really a separate phase; even in non-incremental mode this operation
      is usually performed on demand during an allocation that discovers an
      empty free list. Thus the sweep phase is very unlikely to touch a page
      that would not have been touched shortly thereafter anyway.
 
-  4. _Finalization phase_
-
-     Unreachable objects which had been registered for
+  4. _Finalization phase_. Unreachable objects which had been registered for
      finalization are enqueued for finalization outside the collector.
 
 The remaining sections describe the memory allocation data structures, and
@@ -90,7 +83,7 @@ per-object type descriptors that determine pointer locations. Or a specific
 kind may correspond to one specific object layout. Two built-in kinds are
 uncollectible. In spite of that, it is very likely that most C clients of the
 collector currently use at most two kinds: `NORMAL` and `PTRFREE` objects. The
-[GCJ](https://gcc.gnu.org/onlinedocs/gcc-4.8.5/gcj/) runtime also makes heavy
+[gcj](https://gcc.gnu.org/onlinedocs/gcc-4.8.5/gcj/) runtime also makes heavy
 use of a kind (allocated with `GC_gcj_malloc`) that stores type information
 at a known offset in method tables.
 
@@ -108,11 +101,11 @@ Small blocks are allocated in chunks of size `HBLKSIZE`. Each chunk
 is dedicated to only one object size and kind.
 
 The allocator maintains separate free lists for each size and kind of object.
-Associated with each kind is an array of free list pointers, with entry
-`freelist[i]` pointing to a free list of size 'i' objects. Index `i` is
+Associated with each kind is an array of the free-list pointers, with entry
+`freelist[i]` pointing to a free list of size `i` objects. Index `i` is
 expressed in granules, which are the minimum allocatable unit, typically 8 or
-16 bytes. The free lists themselves are linked through the first word in each
-object (see `obj_link` macro).
+16 bytes. The free lists themselves are linked through the first pointer in
+each object (see `obj_link` macro).
 
 Once a large block is split for use in smaller objects, it can only be used
 for objects of that size, unless the collector discovers a completely empty
@@ -133,7 +126,7 @@ is implemented as a table lookup in `GC_size_map` which maps a requested
 allocation size in bytes to a number of granules.
 
 Both collector initialization and computation of allocated sizes are handled
-carefully so that they do not slow down the small object fast allocation path.
+carefully so that they do not slow down the small-object fast allocation path.
 An attempt to allocate before the collector is initialized, or before the
 appropriate `GC_size_map` entry is computed, will take the same path as an
 allocation attempt with an empty free list. This results in a call to the slow
@@ -180,26 +173,29 @@ variables are located, it scans the following _root segments_ for pointers:
   * The registers. Depending on the architecture, this may be done using
   assembly code, or by calling a `setjmp`-like function which saves register
   contents on the stack.
+
   * The stack(s). In the case of a single-threaded application, on most
   platforms this is done by scanning the memory between (an approximation of)
   the current stack pointer and `GC_stackbottom`. (For Intel Itanium, the
   register stack scanned separately.) The `GC_stackbottom` variable is set in
   a highly platform-specific way depending on the appropriate configuration
-  information in `gcconfig.h`. Note that the currently active stack needs
-  to be scanned carefully, since callee-save registers of client code may
-  appear inside collector stack frames, which may change during the mark
-  process. This is addressed by scanning some sections of the stack _eagerly_,
-  effectively capturing a snapshot at one point in time.
+  information in `include/private/gcconfig.h` file. Note that the currently
+  active stack needs to be scanned carefully, since callee-save registers of
+  client code may appear inside collector stack frames, which may change
+  during the mark process. This is addressed by scanning some sections of the
+  stack _eagerly_, effectively capturing a snapshot at one point in time.
+
   * Static data region(s). In the simplest case, this is the region between
-  `DATASTART` and `DATAEND`, as defined in `gcconfig.h`. However, in most
-  cases, this will also involve static data regions associated with dynamic
-  libraries. These are identified by the mostly platform-specific code
-  in `dyn_load.c`.  The marker maintains an explicit stack of memory regions
-  that are known to be accessible, but that have not yet been searched for
-  contained pointers. Each stack entry contains the starting address of the
-  block to be scanned, as well as a descriptor of the block. If no layout
-  information is available for the block, then the descriptor is simply
-  a length. (For other possibilities, see `gc_mark.h`.)
+  `DATASTART` and `DATAEND`, as defined in `include/private/gcconfig.h` file.
+  However, in most cases, this will also involve static data regions
+  associated with dynamic libraries. These are identified by the mostly
+  platform-specific code in `dyn_load.c` file.  The marker maintains an
+  explicit stack of memory regions that are known to be accessible, but that
+  have not yet been searched for contained pointers. Each stack entry contains
+  the starting address of the block to be scanned, as well as a descriptor of
+  the block. If no layout information is available for the block, then the
+  descriptor is simply a length. (For other possibilities, see `gc_mark.h`
+  file.)
 
 At the beginning of the mark phase, all root segments (as described above) are
 pushed on the stack by `GC_push_roots`. (Registers and eagerly scanned stack
@@ -217,17 +213,20 @@ stack, identify how much work remains to be done in each sub-phase. The normal
 progression of mark states for a stop-the-world collection is:
 
   1. `MS_INVALID` indicating that there may be accessible unmarked objects.
-  In this case `GC_objects_are_marked` will simultaneously be false, so the
-  mark state is advanced to
+      In this case `GC_objects_are_marked` will simultaneously be false, so
+      the mark state is advanced to
+
   2. `MS_PUSH_UNCOLLECTABLE` indicating that it suffices to push uncollectible
-  objects, roots, and then mark everything reachable from them. `GC_scan_ptr`
-  is advanced through the heap until all uncollectible objects are pushed, and
-  objects reachable from them are marked. At that point, the next call
-  to `GC_mark_some` calls `GC_push_roots` to push the roots. It, then,
-  advances the mark state to
+     objects, roots, and then mark everything reachable from them.
+     `GC_scan_ptr` is advanced through the heap until all uncollectible
+     objects are pushed, and objects reachable from them are marked. At that
+     point, the next call to `GC_mark_some` calls `GC_push_roots` to push the
+     roots. It, then, advances the mark state to
+
   3. `MS_ROOTS_PUSHED` asserting that once the mark stack is empty, all
-  reachable objects are marked. Once in this state, we work only on emptying
-  the mark stack. Once this is completed, the state changes to
+     reachable objects are marked. Once in this state, we work only on
+     emptying the mark stack. Once this is completed, the state changes to
+
   4. `MS_NONE` indicating that reachable objects are marked.
 
 The core mark routine `GC_mark_from`, is called repeatedly by several of the
@@ -269,14 +268,14 @@ block. This is done in the following steps:
   * The candidate pointer is divided into two pieces; the most significant
   bits identify a `HBLKSIZE`-sized page in the address space, and the least
   significant bits specify an offset within that page. (A hardware page may
-  actually consist of multiple such pages. Normally, HBLKSIZE is usually the
+  actually consist of multiple such pages. Normally, `HBLKSIZE` is usually the
   page size divided by a small power of two. Alternatively, if the collector
-  is built with `-DLARGE_CONFIG`, such a page may consist of multiple hardware
+  is built with `-D LARGE_CONFIG`, such a page may consist of multiple hardware
   pages.)
   * The page address part of the candidate pointer is looked up in
   a [table](tree.md). Each table entry contains either 0, indicating that
-  the page is not part of the garbage collected heap, a small integer _n_,
-  indicating that the page is part of large object, starting at least _n_
+  the page is not part of the garbage-collected heap, a small integer `n`,
+  indicating that the page is part of large object, starting at least `n`
   pages back, or a pointer to a descriptor for the page. In the first case,
   the candidate pointer is not a true pointer and can be safely ignored.
   In the last two cases, we can obtain a descriptor for the page containing
@@ -315,21 +314,21 @@ Nonempty small object pages are swept when an allocation attempt encounters
 an empty free list for that object size and kind. Pages for the correct size
 and kind are repeatedly swept until at least one empty block is found.
 Sweeping such a page involves scanning the mark bit array in the page header,
-and building a free list linked through the first words in the objects
+and building a free list linked through the first pointer in the objects
 themselves. This does involve touching the appropriate data page, but in most
 cases it will be touched only just before it is used for allocation. Hence any
 paging is essentially unavoidable.
 
 Except in the case of pointer-free objects, we maintain the invariant that any
-object in a small object free list is cleared (except possibly for the link
+object in a small-object free list is cleared (except possibly for the link
 field). Thus it becomes the burden of the small object sweep routine to clear
 objects. This has the advantage that we can easily recover from accidentally
 marking a free list, though that could also be handled by other means. The
 collector currently spends a fair amount of time clearing objects, and this
 approach should probably be revisited. In most configurations, we use
-specialized sweep routines to handle common small object sizes. Since
-we allocate one mark bit per word, it becomes easier to examine the relevant
-mark bits if the object size divides the word length evenly. We also suitably
+specialized sweep routines to handle common small object sizes. Since we
+allocate one mark bit per pointer, it becomes easier to examine the relevant
+mark bits if the object size divides the pointer size evenly. We also suitably
 unroll the inner sweep loop in each case. (It is conceivable that
 profile-based procedure cloning in the compiler could make this unnecessary
 and counterproductive. I know of no existing compiler to which this applies.)
@@ -371,14 +370,14 @@ generally need to perform synchronization, and thus require a different
 collector configuration.)
 
 The collector provides a mechanism for replacing the procedure that is used
-to mark through objects. This is used both to provide support for Java-style
+to mark-through objects. This is used both to provide support for Java-style
 unordered finalization, and to ignore certain kinds of cycles, e.g. those
 arising from C++ implementations of virtual inheritance.
 
 ## Generational Collection and Dirty Bits
 
 We basically use the concurrent and generational GC algorithm described in
-["Mostly Parallel Garbage Collection"](http://www.hboehm.info/gc/papers/pldi91.ps.Z),
+[Mostly Parallel Garbage Collection](http://www.hboehm.info/gc/papers/pldi91.ps.Z),
 by Boehm, Demers, and Shenker.
 
 The most significant modification is that the collector always starts running
@@ -404,23 +403,21 @@ of time (15 ms by default) has expired. If this allows the collection
 to complete entirely, we can avoid correcting for data structure modifications
 during the collection. If it does not complete, we return control to the
 mutator, and perform small amounts of additional GC work during those later
-allocations that cannot be satisfied from small object free lists. When
+allocations that cannot be satisfied from small-object free lists. When
 marking completes, the set of modified pages is retrieved, and we mark once
 again from marked objects on those pages, this time with the mutator stopped.
 
 We keep track of modified pages using one of several distinct mechanisms:
 
   * (`MPROTECT_VDB`) By write-protecting physical pages and catching write
-  faults. This is implemented for many Unix-like systems and for Win32. It is
+  faults. This is implemented for many UNIX-like systems and for Win32. It is
   not possible in a few environments.
   * (`GWW_VDB`) By using the Win32 `GetWriteWatch` function to read dirty
   bits.
-  * (`PROC_VDB`) By retrieving dirty bit information from /proc. (Currently
+  * (`PROC_VDB`) By retrieving dirty bit information from `/proc`. (Currently
   only Sun's Solaris supports this. Though this is considerably cleaner,
   performance may actually be better with `mprotect` and signals.)
-  * (`SOFT_VDB`) By retrieving Linux soft-dirty bit information from /proc.
-  * (`PCR_VDB`) By relying on an external dirty bit implementation, in this
-  case the one in Xerox PCR.
+  * (`SOFT_VDB`) By retrieving Linux soft-dirty bit information from `/proc`.
   * Through explicit mutator cooperation. This enabled by
   `GC_set_manual_vdb_allowed(1)` call, and requires the client code to call
   `GC_ptr_store_and_dirty` or `GC_end_stubborn_change` (followed by a number
@@ -432,8 +429,8 @@ We keep track of modified pages using one of several distinct mechanisms:
 ## Black-listing
 
 The collector implements _black-listing_ of pages, as described in
-["Space Efficient Conservative Collection", PLDI'93](https://dl.acm.org/doi/10.1145/173262.155109)
-by Boehm, also available
+[Space Efficient Conservative Collection](https://dl.acm.org/doi/10.1145/173262.155109)
+by Boehm, PLDI'93, also available
 [here](https://www.cs.rice.edu/~javaplt/311/Readings/pldi93.pdf).
 
 During the mark phase, the collector tracks _near misses_, i.e. attempts
@@ -458,36 +455,36 @@ not the first page of a large object.
 The `GC_allochblk` routine respects black-listing when assigning a block to
 a particular object kind and size. It occasionally drops (i.e. allocates and
 forgets) blocks that are completely black-listed in order to avoid excessively
-long large block free lists containing only unusable blocks. This would
+long large-block free lists containing only unusable blocks. This would
 otherwise become an issue if there is low demand for small pointer-free
 objects.
 
-## Thread support
+## Multi-threading support
 
-We support several different threading models. Unfortunately Pthreads, the
+We support several multi-threading models. Unfortunately pthreads, the
 only reasonably well standardized thread model, supports too narrow
 an interface for conservative garbage collection. There appears to be no
 completely portable way to allow the collector to coexist with various
-Pthreads implementations. Hence we currently support only the more common
-Pthreads implementations.
+pthreads implementations. Hence we currently support only the more common
+pthreads implementations.
 
 In particular, it is very difficult for the collector to stop all other
 threads in the system and examine the register contents. This is currently
-accomplished with very different mechanisms for some Pthreads implementations.
-For Linux/HPUX/OSF1, Solaris and Irix it sends signals to individual Pthreads
+accomplished with very different mechanisms for some pthreads implementations.
+For Linux/HPUX/Tru64, Solaris and Irix it sends signals to individual pthreads
 and has them wait in the signal handler.
 
-The Linux and Irix implementations use only documented Pthreads calls, but
+The Linux and Irix implementations use only documented pthreads calls, but
 rely on extensions to their semantics. The Linux implementation
-`pthread_stop_world.c` relies on only very mild extensions to the pthreads
-semantics, and already supports a large number of other Unix-like pthreads
-implementations. Our goal is to make this the only pthread support in the
-collector.
+`pthread_stop_world.c` file relies on only very mild extensions to the
+`pthreads` semantics, and already supports a large number of other UNIX-like
+`pthreads` implementations. Our goal is to make this the only `pthreads`
+support in the collector.
 
 All implementations must intercept thread creation and a few other
 thread-specific calls to allow enumeration of threads and location of thread
-stacks. This is current accomplished with `#define`'s in `gc.h` (really
-`gc_pthread_redirects.h`), or optionally by using `ld`'s function call
+stacks. This is current accomplished with `#define`'s in `gc.h` file (really
+`gc_pthread_redirects.h` file), or optionally by using `ld`'s function call
 wrapping mechanism under Linux.
 
 The collector support several facilities to enhance the processor-scalability
@@ -501,12 +498,12 @@ If thread-local allocation is enabled (which is true in the default
 configuration for most supported platforms), the collector keeps separate
 arrays of free lists for each thread.
 
-The free list arrays associated with each thread are only used to satisfy
+The free-list arrays associated with each thread are only used to satisfy
 requests for objects that are both very small, and belong to one of a small
 number of well-known kinds. These include _normal_, pointer-free, _gcj_ and
 _disclaim_ objects.
 
-Thread-local free list entries contain either a pointer to the first element
+Thread-local free-list entries contain either a pointer to the first element
 of a free list, or they contain a counter of the number of allocation
 granules, corresponding to objects of this size, allocated so far. Initially
 they contain the value one, i.e. a small counter value.
@@ -525,17 +522,17 @@ unpopular objects sizes or kinds.
 Once the counter passes a threshold, `GC_malloc_many` is called to allocate
 roughly `HBLKSIZE` space and put it on the corresponding local free list.
 Further allocations of that size and kind then use this free list, and no
-longer need to acquire the allocation lock. The allocation procedure
+longer need to acquire the allocator lock. The allocation procedure
 is otherwise similar to the global free lists. The local free lists are also
-linked using the first word in the object. In most cases this means they
+linked using the first pointer in the object. In most cases this means they
 require considerably less time.
 
 Local free lists are treated by most of the rest of the collector as though
 they were in-use reachable data. This requires some care, since pointer-free
 objects are not normally traced, and hence a special tracing procedure
-is required to mark all objects on pointer-free and gcj local free lists.
+is required to mark all objects on pointer-free and `gcj` local free lists.
 
-On thread exit, any remaining thread-local free list entries are transferred
+On thread exit, any remaining thread-local free-list entries are transferred
 back to the global free list.
 
 Note that if the collector is configured for thread-local allocation (the
@@ -543,4 +540,4 @@ default for most platforms), `GC_malloc` and friends only use thread-local
 allocation.
 
 For some more details see [here](scale.md), and the technical report entitled
-["Fast Multiprocessor Memory Allocation and Garbage Collection"](http://www.hpl.hp.com/techreports/2000/HPL-2000-165.html).
+[Fast Multiprocessor Memory Allocation and Garbage Collection](https://www.researchgate.net/publication/242553754_Fast_multiprocessor_memory_allocation_and_garbage_collection).

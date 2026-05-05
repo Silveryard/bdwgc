@@ -6,15 +6,24 @@
 
 #define COUNT 10000000
 
-#define CHECK_OUT_OF_MEMORY(p) \
-    do { \
-        if (NULL == (p)) { \
-            fprintf(stderr, "Out of memory\n"); \
-            exit(69); \
-        } \
-    } while (0)
+#define TEST_ASSERT(e)                                                    \
+  if (!(e)) {                                                             \
+    fprintf(stderr, "Assertion failure: %s:%d, %s\n", __FILE__, __LINE__, \
+            #e);                                                          \
+    exit(1);                                                              \
+  }
 
-int main(void) {
+#define CHECK_OUT_OF_MEMORY(p)            \
+  do {                                    \
+    if (NULL == (p)) {                    \
+      fprintf(stderr, "Out of memory\n"); \
+      exit(69);                           \
+    }                                     \
+  } while (0)
+
+int
+main(void)
+{
   int i;
   unsigned long last_heap_size = 0;
 
@@ -27,14 +36,11 @@ int main(void) {
     int *q;
 
     CHECK_OUT_OF_MEMORY(p);
-    q = (int *)GC_MALLOC_ATOMIC(sizeof(int));
+    q = GC_NEW_ATOMIC(int);
     CHECK_OUT_OF_MEMORY(q);
-    if (*p != NULL) {
-      fprintf(stderr, "GC_malloc returned garbage (or NULL)\n");
-      exit(1);
-    }
+    TEST_ASSERT(NULL == *p);
 
-    *p = (int *)GC_REALLOC(q, 2 * sizeof(int));
+    *p = (int *)GC_REALLOC(q, (i % 8 != 0 ? 2 : 4) * sizeof(int));
     CHECK_OUT_OF_MEMORY(*p);
 
     if (i % 10 == 0) {
